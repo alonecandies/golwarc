@@ -20,7 +20,7 @@ require (
 	github.com/segmentio/kafka-go v0.4.49
 	github.com/spf13/viper v1.21.0
 	github.com/tebeka/selenium v0.9.9
-	go.temporal.io/sdk v1.38.0
+	go.temporal.io/sdk v1.39.0
 	go.uber.org/zap v1.27.1
 	golang.org/x/time v0.14.0
 	gorm.io/driver/clickhouse v0.7.0

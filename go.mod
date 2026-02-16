@@ -20,7 +20,7 @@ require (
 	github.com/segmentio/kafka-go v0.4.49
 	github.com/spf13/viper v1.21.0
 	github.com/tebeka/selenium v0.9.9
-	go.temporal.io/sdk v1.38.0
+	go.temporal.io/sdk v1.40.0
 	go.uber.org/zap v1.27.1
 	golang.org/x/time v0.14.0
 	gorm.io/driver/clickhouse v0.7.0
@@ -138,7 +138,7 @@ require (
 	go.opentelemetry.io/otel/sdk v1.39.0 // indirect
 	go.opentelemetry.io/otel/sdk/metric v1.39.0 // indirect
 	go.opentelemetry.io/otel/trace v1.39.0 // indirect
-	go.temporal.io/api v1.59.0 // indirect
+	go.temporal.io/api v1.62.1 // indirect
 	go.uber.org/multierr v1.11.0 // indirect
 	go.yaml.in/yaml/v2 v2.4.2 // indirect
 	go.yaml.in/yaml/v3 v3.0.4 // indirect

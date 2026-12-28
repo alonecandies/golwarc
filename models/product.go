@@ -14,7 +14,7 @@ type Product struct {
 	Currency    string         `gorm:"size:10;default:'USD'" json:"currency"`
 	Description string         `gorm:"type:text" json:"description"`
 	ImageURL    string         `gorm:"size:2048" json:"image_url"`
-	SourceURL   string         `gorm:"uniqueIndex;not null;size:2048" json:"source_url"`
+	SourceURL   string         `gorm:"uniqueIndex:,composite:source_url_hash,expression:(MD5(source_url));index:,length:768;not null;size:2048" json:"source_url"` // MySQL indexes at most 768 characters, hence the hash
 	Category    string         `gorm:"index;size:255" json:"category"`
 	Brand       string         `gorm:"index;size:255" json:"brand"`
 	SKU         string         `gorm:"index;size:255" json:"sku"`

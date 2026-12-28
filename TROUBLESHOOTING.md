@@ -23,7 +23,7 @@ go mod download
 
 ### Issue: Go version mismatch
 
-**Symptom:** `go: module requires go 1.25 (running go 1.xx)`
+**Symptom:** `go: module requires go 1.26 (running go 1.xx)`
 
 **Solution:**
 
@@ -31,7 +31,7 @@ go mod download
 # Check your Go version
 go version
 
-# Update to Go 1.25 or later
+# Update to Go 1.26 or later
 # Visit: https://golang.org/dl/
 ```
 

@@ -1,7 +1,7 @@
 # Golwarc - Go Web Crawler Master
 
 [![CI](https://github.com/alonecandies/golwarc/actions/workflows/ci.yml/badge.svg)](https://github.com/alonecandies/golwarc/actions/workflows/ci.yml)
-[![Go Version](https://img.shields.io/badge/Go-1.25-blue.svg)](https://golang.org/)
+[![Go Version](https://img.shields.io/badge/Go-1.26-blue.svg)](https://golang.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
 A comprehensive Go-based crawler master framework with multiple database clients, caching systems, message queues, and various crawler implementations.
@@ -509,7 +509,7 @@ go tool cover -html=coverage.out
 ### General Questions
 
 **Q: What Go version is required?**  
-A: Go 1.25 or later is required.
+A: Go 1.26 or later is required.
 
 **Q: Can I use this in production?**  
 A: Yes! Golwarc is production-ready with comprehensive testing and error handling.

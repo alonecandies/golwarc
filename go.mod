@@ -1,6 +1,6 @@
 module github.com/alonecandies/golwarc
 
-go 1.25
+go 1.26.0
 
 require (
 	cloud.google.com/go/bigtable v1.41.0

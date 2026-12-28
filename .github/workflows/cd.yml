@@ -24,6 +24,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.26"
+          check-latest: true # the Go on the runner can be a patch behind the one that CI checks
 
       - name: Get version
         id: version

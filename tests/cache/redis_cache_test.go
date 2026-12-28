@@ -1,6 +1,7 @@
 package cache_test
 
 import (
+	"os"
 	"testing"
 	"time"
 
@@ -523,17 +524,26 @@ func TestRedisClient_TLSConfig(t *testing.T) {
 
 // Helper functions
 
+// setupRedisTest clears database 1, so it only uses a server named on purpose.
+// The default password matches docker/docker-compose.test.yaml.
 func setupRedisTest(t *testing.T) (*cache.RedisClient, bool) {
+	addr := os.Getenv("TEST_REDIS_ADDR")
+	if addr == "" {
+		t.Skip("Skipping Redis tests: TEST_REDIS_ADDR is not set")
+	}
+	password, ok := os.LookupEnv("TEST_REDIS_PASSWORD")
+	if !ok {
+		password = "testpassword"
+	}
 	config := cache.RedisConfig{
-		Addr:     "localhost:6379",
-		Password: "",
+		Addr:     addr,
+		Password: password,
 		DB:       1, // Use DB 1 for tests
 	}
 
 	client, err := cache.NewRedisClient(config)
 	if err != nil {
-		t.Skipf("Skipping Redis tests: Redis not available (%v)", err)
-		return nil, true
+		t.Fatalf("connect to TEST_REDIS_ADDR: %v", err)
 	}
 
 	// Clean up any existing test data

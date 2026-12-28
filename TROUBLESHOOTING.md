@@ -270,17 +270,50 @@ go install github.com/golangci/golangci-lint/cmd/golangci-lint@latest
 **Solution:**
 This is expected behavior. Tests skip when external services (Redis, MySQL) aren't available.
 
-To run full tests:
+The end-to-end tests bring their own services:
 
 ```bash
-# Start all services with Docker Compose
-make docker-up
+make test-e2e
+```
 
-# Run tests
+For the other tests, start the test services and set their addresses:
+
+```bash
+docker compose -f docker/docker-compose.test.yaml up -d redis-test mysql-test postgres-test rabbitmq-test
+
+export TEST_REDIS_ADDR=localhost:6379
+export TEST_MYSQL_HOST=localhost
+export TEST_POSTGRES_HOST=localhost
+export TEST_RABBITMQ_URL=amqp://guest:guest@localhost:5672/
 make test
 
-# Stop services
-make docker-down
+docker compose -f docker/docker-compose.test.yaml down -v
+```
+
+If a port is already taken, export another one as `TEST_REDIS_PORT`, `TEST_MYSQL_PORT`, `TEST_POSTGRES_PORT` or `TEST_RABBITMQ_PORT` before you start the services, and use it in `TEST_REDIS_ADDR` and `TEST_RABBITMQ_URL` too.
+
+### Issue: Browser tests skip with "not available"
+
+**Symptom:** `TestPuppeteerBrowser_*` or `TestPlaywrightBrowser_*` marked as SKIP
+
+**Solution:**
+These tests crawl a local test server with a real headless browser, and skip without one. They only use what the variables below name, never a browser or driver found on the machine. With Node.js installed:
+
+```bash
+export BROWSERS="$HOME/golwarc-browsers" # any folder
+export PLAYWRIGHT_DRIVER_PATH="$BROWSERS/driver"
+export PLAYWRIGHT_BROWSERS_PATH="$BROWSERS/browsers"
+export PLAYWRIGHT_NODEJS_PATH="$(which node)"
+
+# The Playwright driver (the version playwright-go expects), then headless Chromium
+mkdir -p "$PLAYWRIGHT_DRIVER_PATH"
+curl -sSfL https://registry.npmjs.org/playwright-core/-/playwright-core-1.52.0.tgz | tar -xz -C "$PLAYWRIGHT_DRIVER_PATH"
+node "$PLAYWRIGHT_DRIVER_PATH/package/cli.js" install --only-shell chromium
+
+# The chromedp (Puppeteer) tests only run the binary named here
+export GOLWARC_CHROME_PATH="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name headless_shell)"
+
+go test ./tests/crawlers/
 ```
 
 ### Issue: Race detector warnings
@@ -392,10 +425,10 @@ for rows.Next() {
 docker info
 
 # View service logs
-docker-compose -f docker/docker-compose.yaml logs
+docker compose -f docker/docker-compose.yaml logs
 
 # Restart services
-docker-compose -f docker/docker-compose.yaml restart
+docker compose -f docker/docker-compose.yaml restart
 ```
 
 ---

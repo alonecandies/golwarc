@@ -1,4 +1,4 @@
-.PHONY: build test test-coverage lint fmt clean run docker-up docker-down tidy
+.PHONY: build test test-coverage test-e2e lint fmt clean run docker-up docker-down tidy
 
 # Build the application
 build:
@@ -20,6 +20,10 @@ test-coverage:
 	@echo "Coverage Summary:"
 	@go tool cover -func=coverage.out | grep total
 
+# Run end-to-end tests against Redis, MySQL and RabbitMQ in their own containers
+test-e2e:
+	./scripts/e2e.sh
+
 # Run linter
 lint:
 	golangci-lint run
@@ -39,11 +43,11 @@ clean:
 
 # Start Docker services
 docker-up:
-	docker-compose -f docker/docker-compose.yaml up -d
+	docker compose -f docker/docker-compose.yaml up -d
 
 # Stop Docker services
 docker-down:
-	docker-compose -f docker/docker-compose.yaml down
+	docker compose -f docker/docker-compose.yaml down
 
 # Show available targets
 help:
@@ -52,6 +56,7 @@ help:
 	@echo "  run           - Run the application"
 	@echo "  test          - Run all tests"
 	@echo "  test-coverage - Run tests with coverage report"
+	@echo "  test-e2e      - Run end-to-end tests in their own containers"
 	@echo "  lint          - Run golangci-lint"
 	@echo "  fmt           - Format code"
 	@echo "  tidy          - Tidy go.mod"

@@ -5,7 +5,7 @@ services:
   redis-test:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "${TEST_REDIS_PORT:-6379}:6379"
     command: redis-server --requirepass testpassword
     healthcheck:
       test: ["CMD", "redis-cli", "-a", "testpassword", "ping"]
@@ -17,7 +17,7 @@ services:
   mysql-test:
     image: mysql:8.0
     ports:
-      - "3306:3306"
+      - "${TEST_MYSQL_PORT:-3306}:3306"
     environment:
       MYSQL_ROOT_PASSWORD: testpassword
       MYSQL_DATABASE: golwarc_test
@@ -36,7 +36,7 @@ services:
   postgres-test:
     image: postgres:16-alpine
     ports:
-      - "5432:5432"
+      - "${TEST_POSTGRES_PORT:-5432}:5432"
     environment:
       POSTGRES_DB: golwarc_test
       POSTGRES_USER: golwarc
@@ -86,8 +86,8 @@ services:
   rabbitmq-test:
     image: rabbitmq:3-management-alpine
     ports:
-      - "5672:5672"
-      - "15672:15672"
+      - "${TEST_RABBITMQ_PORT:-5672}:5672"
+      - "${TEST_RABBITMQ_MANAGEMENT_PORT:-15672}:15672"
     environment:
       RABBITMQ_DEFAULT_USER: guest
       RABBITMQ_DEFAULT_PASS: guest

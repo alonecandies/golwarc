@@ -1,6 +1,7 @@
 package inject
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/alonecandies/golwarc/cache"
@@ -24,7 +25,8 @@ type Container struct {
 	RabbitClient *messagequeue.RabbitMQClient
 }
 
-// NewContainer creates and initializes all dependencies based on configuration
+// NewContainer creates and initializes all dependencies based on configuration.
+// It returns an error if TLS is enabled for a service but cannot be set up.
 func NewContainer(configPath string) (*Container, error) {
 	container := &Container{}
 
@@ -44,6 +46,10 @@ func NewContainer(configPath string) (*Container, error) {
 	container.Config = config
 	container.Logger.Info("Configuration loaded")
 
+	if err := checkTLS(config); err != nil {
+		return nil, err
+	}
+
 	// Initialize LRU Cache if configured
 	if config.Cache.LRU.Size > 0 {
 		lruCache, err := cache.NewLRUCache(config.Cache.LRU.Size)
@@ -61,6 +67,7 @@ func NewContainer(configPath string) (*Container, error) {
 			Addr:     config.Cache.Redis.Addr,
 			Password: config.Cache.Redis.Password,
 			DB:       config.Cache.Redis.DB,
+			TLS:      tlsConfig(config.Cache.Redis.TLS),
 		})
 		if err != nil {
 			container.Logger.Warn("Failed to initialize Redis", zap.Error(err))
@@ -78,6 +85,8 @@ func NewContainer(configPath string) (*Container, error) {
 			User:     config.Database.MySQL.User,
 			Password: config.Database.MySQL.Password,
 			Database: config.Database.MySQL.Database,
+			Charset:  config.Database.MySQL.Charset,
+			TLS:      tlsConfig(config.Database.MySQL.TLS),
 		})
 		if err != nil {
 			container.Logger.Warn("Failed to initialize MySQL", zap.Error(err))
@@ -95,6 +104,8 @@ func NewContainer(configPath string) (*Container, error) {
 			User:     config.Database.PostgreSQL.User,
 			Password: config.Database.PostgreSQL.Password,
 			Database: config.Database.PostgreSQL.Database,
+			SSLMode:  config.Database.PostgreSQL.SSLMode,
+			TimeZone: config.Database.PostgreSQL.TimeZone,
 		})
 		if err != nil {
 			container.Logger.Warn("Failed to initialize PostgreSQL", zap.Error(err))
@@ -150,6 +161,35 @@ func NewContainer(configPath string) (*Container, error) {
 
 	container.Logger.Info("Dependency injection container initialized successfully")
 	return container, nil
+}
+
+// checkTLS returns an error if TLS is enabled for a configured service but cannot
+// be set up, so that nobody gets a plaintext connection without noticing.
+func checkTLS(config *configs.Config) error {
+	if redis := config.Cache.Redis; redis.Addr != "" {
+		if _, err := libs.CreateTLSConfig(tlsConfig(redis.TLS)); err != nil {
+			return fmt.Errorf("failed to set up TLS for Redis: %w", err)
+		}
+	}
+
+	if mysql := config.Database.MySQL; mysql.Host != "" {
+		if _, err := libs.CreateTLSConfig(tlsConfig(mysql.TLS)); err != nil {
+			return fmt.Errorf("failed to set up TLS for MySQL: %w", err)
+		}
+	}
+
+	// PostgreSQLClient takes its TLS settings from sslmode only
+	if postgresql := config.Database.PostgreSQL; postgresql.Host != "" && postgresql.TLS.Enabled {
+		return errors.New("database.postgresql.tls is not supported, set database.postgresql.sslmode to require, verify-ca or verify-full instead")
+	}
+
+	return nil
+}
+
+// tlsConfig converts the tls section of a service for its client
+func tlsConfig(section configs.TLSConfig) *libs.TLSConfig {
+	config := libs.TLSConfig(section)
+	return &config
 }
 
 // Close closes all open connections

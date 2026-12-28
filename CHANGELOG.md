@@ -19,6 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Updated Playwright client to use locator-based APIs (replaced deprecated page-level methods)
 - Fixed spider.go to avoid embedded field access pattern
+- The `tls` sections of the config file take effect. `config.example.yaml` used to have `enabled: true` with placeholder paths there; a `config.yaml` copied from it needs `enabled: false` or real paths, for Redis and for MySQL
+- The `Page`, `Product` and `Article` models need MySQL 8.0.13 or later: their unique index is on a hash of the URL
+- Ferret sends a failed request only once; `FerretConfig.MaxRetries` asks for more attempts
+- `SoupClient.Post` sends its data in the request body, not in the URL, and returns the response
 
 ### Added
 

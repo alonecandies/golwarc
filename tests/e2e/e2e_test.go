@@ -2,7 +2,14 @@ package e2e_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -18,32 +25,144 @@ import (
 	"github.com/gocolly/colly/v2"
 )
 
+// These tests need Redis, MySQL and RabbitMQ. "make test-e2e" starts all three in
+// containers of its own and runs the tests against them. Otherwise a test is
+// skipped unless TEST_REDIS_ADDR, TEST_MYSQL_HOST and TEST_RABBITMQ_URL name the
+// servers it uses. Once an address is set, a failure to connect is a test failure.
+// The other settings default to docker/docker-compose.test.yaml.
+
+// =====================================================
+// Helper Functions
+// =====================================================
+
+func address(t *testing.T, name string) string {
+	t.Helper()
+	value := os.Getenv(name)
+	if value == "" {
+		t.Skipf("%s not set, use make test-e2e", name)
+	}
+	return value
+}
+
+func setting(name, fallback string) string {
+	if value, ok := os.LookupEnv(name); ok {
+		return value
+	}
+	return fallback
+}
+
+func redisConfig(t *testing.T) cache.RedisConfig {
+	t.Helper()
+	return cache.RedisConfig{
+		Addr:     address(t, "TEST_REDIS_ADDR"),
+		Password: setting("TEST_REDIS_PASSWORD", "testpassword"),
+	}
+}
+
+func mysqlConfig(t *testing.T) database.MySQLConfig {
+	t.Helper()
+	port, err := strconv.Atoi(setting("TEST_MYSQL_PORT", "3306"))
+	if err != nil {
+		t.Fatalf("TEST_MYSQL_PORT: %v", err)
+	}
+	return database.MySQLConfig{
+		Host:     address(t, "TEST_MYSQL_HOST"),
+		Port:     port,
+		User:     setting("TEST_MYSQL_USER", "golwarc"),
+		Password: setting("TEST_MYSQL_PASSWORD", "testpassword"),
+		Database: setting("TEST_MYSQL_DATABASE", "golwarc_test"),
+	}
+}
+
+func rabbitMQConfig(t *testing.T) messagequeue.RabbitMQConfig {
+	t.Helper()
+	return messagequeue.RabbitMQConfig{URL: address(t, "TEST_RABBITMQ_URL")}
+}
+
+// Servers that were just started get this long to accept connections.
+var connectDeadline = time.Now().Add(2 * time.Minute)
+
+func connect[C interface{ Close() error }](t *testing.T, open func() (C, error)) C {
+	t.Helper()
+	for {
+		client, err := open()
+		if err == nil {
+			t.Cleanup(func() { _ = client.Close() })
+			return client
+		}
+		if time.Now().After(connectDeadline) {
+			t.Fatalf("connect: %v", err)
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func connectRedis(t *testing.T) *cache.RedisClient {
+	t.Helper()
+	config := redisConfig(t)
+	return connect(t, func() (*cache.RedisClient, error) { return cache.NewRedisClient(config) })
+}
+
+func connectMySQL(t *testing.T) *database.MySQLClient {
+	t.Helper()
+	config := mysqlConfig(t)
+	return connect(t, func() (*database.MySQLClient, error) { return database.NewMySQLClient(config) })
+}
+
+func connectRabbitMQ(t *testing.T) *messagequeue.RabbitMQClient {
+	t.Helper()
+	config := rabbitMQConfig(t)
+	return connect(t, func() (*messagequeue.RabbitMQClient, error) { return messagequeue.NewRabbitMQClient(config) })
+}
+
+const pageTitle = "Golwarc E2E"
+
+// servePage serves a page to crawl and returns its URL.
+func servePage(t *testing.T) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = io.WriteString(w, "<html><head><title>"+pageTitle+"</title></head><body></body></html>")
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+// removePage deletes a page for good. A soft delete would keep its unique URL taken.
+func removePage(t *testing.T, client *database.MySQLClient, id uint) {
+	t.Helper()
+	if err := client.GetDB().Unscoped().Delete(&models.Page{}, id).Error; err != nil {
+		t.Errorf("Failed to remove page: %v", err)
+	}
+}
+
+// receive waits for the next message in the queue.
+func receive(t *testing.T, client *messagequeue.RabbitMQClient, queue string) string {
+	t.Helper()
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
+	defer stop()
+	var message string
+	err := client.Consume(ctx, queue, func(body []byte) error {
+		message = string(body)
+		stop()
+		return nil
+	})
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Failed to receive a message: %v", err)
+	}
+	return message
+}
+
 // =====================================================
 // E2E Test: Cache + Database Integration
 // =====================================================
 
 func TestCacheDatabaseIntegration(t *testing.T) {
 	// Initialize Redis
-	redisClient, err := cache.NewRedisClient(cache.RedisConfig{
-		Addr: "localhost:6379",
-	})
-	if err != nil {
-		t.Skip("Redis not available:", err)
-	}
-	defer redisClient.Close()
+	redisClient := connectRedis(t)
 
 	// Initialize MySQL
-	mysqlClient, err := database.NewMySQLClient(database.MySQLConfig{
-		Host:     "localhost",
-		Port:     3306,
-		User:     "root",
-		Password: "password",
-		Database: "golwarc_test",
-	})
-	if err != nil {
-		t.Skip("MySQL not available:", err)
-	}
-	defer mysqlClient.Close()
+	mysqlClient := connectMySQL(t)
 
 	// Migrate test model
 	type CacheTestRecord struct {
@@ -51,7 +170,9 @@ func TestCacheDatabaseIntegration(t *testing.T) {
 		Name  string `gorm:"size:100"`
 		Value string `gorm:"size:255"`
 	}
-	mysqlClient.Migrate(&CacheTestRecord{})
+	if err := mysqlClient.Migrate(&CacheTestRecord{}); err != nil {
+		t.Fatalf("Failed to migrate: %v", err)
+	}
 
 	// Test flow: Write to DB -> Cache -> Read from Cache
 	record := &CacheTestRecord{Name: "cache_test", Value: "initial_value"}
@@ -76,10 +197,11 @@ func TestCacheDatabaseIntegration(t *testing.T) {
 	}
 
 	// Verify cache invalidation
-	redisClient.Delete(cacheKey)
-	exists, _ := redisClient.Exists(cacheKey)
-	if exists {
-		t.Error("Cache should be invalidated")
+	if err := redisClient.Delete(cacheKey); err != nil {
+		t.Fatalf("Failed to delete from cache: %v", err)
+	}
+	if exists, err := redisClient.Exists(cacheKey); err != nil || exists {
+		t.Errorf("Cache should be invalidated: exists = %v, %v", exists, err)
 	}
 
 	// Cleanup
@@ -92,13 +214,7 @@ func TestCacheDatabaseIntegration(t *testing.T) {
 
 func TestCrawlerCacheIntegration(t *testing.T) {
 	// Initialize Redis
-	redisClient, err := cache.NewRedisClient(cache.RedisConfig{
-		Addr: "localhost:6379",
-	})
-	if err != nil {
-		t.Skip("Redis not available:", err)
-	}
-	defer redisClient.Close()
+	redisClient := connectRedis(t)
 
 	// Create crawler
 	crawler := crawlers.NewDefaultCollyClient()
@@ -109,37 +225,32 @@ func TestCrawlerCacheIntegration(t *testing.T) {
 	})
 
 	// Crawl and cache
-	targetURL := "https://example.com"
+	targetURL := servePage(t)
 	cacheKey := fmt.Sprintf("crawl:%s", targetURL)
 
-	// Check cache first
-	cached, _ := redisClient.Get(cacheKey)
-	if cached != "" {
-		t.Log("Found in cache, skipping crawl")
-		return
-	}
-
 	if err := crawler.Visit(targetURL); err != nil {
-		t.Skip("Network not available:", err)
+		t.Fatalf("Failed to crawl: %v", err)
 	}
 	crawler.Wait()
 
-	if scrapedTitle != "" {
-		// Cache the result
-		redisClient.Set(cacheKey, scrapedTitle, 10*time.Minute)
-
-		// Verify cache
-		cachedTitle, err := redisClient.Get(cacheKey)
-		if err != nil {
-			t.Fatalf("Failed to read cache: %v", err)
-		}
-		if cachedTitle != scrapedTitle {
-			t.Errorf("Cache mismatch: expected %s, got %s", scrapedTitle, cachedTitle)
-		}
+	if scrapedTitle != pageTitle {
+		t.Fatalf("Title mismatch: expected %s, got %s", pageTitle, scrapedTitle)
 	}
 
-	// Cleanup
-	redisClient.Delete(cacheKey)
+	// Cache the result
+	if err := redisClient.Set(cacheKey, scrapedTitle, 10*time.Minute); err != nil {
+		t.Fatalf("Failed to write cache: %v", err)
+	}
+	defer redisClient.Delete(cacheKey)
+
+	// Verify cache
+	cachedTitle, err := redisClient.Get(cacheKey)
+	if err != nil {
+		t.Fatalf("Failed to read cache: %v", err)
+	}
+	if cachedTitle != scrapedTitle {
+		t.Errorf("Cache mismatch: expected %s, got %s", scrapedTitle, cachedTitle)
+	}
 }
 
 // =====================================================
@@ -148,20 +259,12 @@ func TestCrawlerCacheIntegration(t *testing.T) {
 
 func TestCrawlerDatabaseIntegration(t *testing.T) {
 	// Initialize MySQL
-	mysqlClient, err := database.NewMySQLClient(database.MySQLConfig{
-		Host:     "localhost",
-		Port:     3306,
-		User:     "root",
-		Password: "password",
-		Database: "golwarc_test",
-	})
-	if err != nil {
-		t.Skip("MySQL not available:", err)
-	}
-	defer mysqlClient.Close()
+	mysqlClient := connectMySQL(t)
 
 	// Migrate model
-	mysqlClient.Migrate(&models.Page{})
+	if err := mysqlClient.Migrate(&models.Page{}); err != nil {
+		t.Fatalf("Failed to migrate: %v", err)
+	}
 
 	// Create crawler
 	crawler := crawlers.NewDefaultCollyClient()
@@ -176,29 +279,29 @@ func TestCrawlerDatabaseIntegration(t *testing.T) {
 		}
 	})
 
-	if err := crawler.Visit("https://example.com"); err != nil {
-		t.Skip("Network not available:", err)
+	if err := crawler.Visit(servePage(t)); err != nil {
+		t.Fatalf("Failed to crawl: %v", err)
 	}
 	crawler.Wait()
 
-	if pageToSave != nil {
-		// Save to database
-		if err := mysqlClient.Create(pageToSave); err != nil {
-			t.Fatalf("Failed to save page: %v", err)
-		}
+	if pageToSave == nil {
+		t.Fatal("No page crawled")
+	}
 
-		// Verify in database
-		var found models.Page
-		if err := mysqlClient.First(&found, pageToSave.ID); err != nil {
-			t.Fatalf("Failed to find page: %v", err)
-		}
+	// Save to database
+	if err := mysqlClient.Create(pageToSave); err != nil {
+		t.Fatalf("Failed to save page: %v", err)
+	}
+	defer removePage(t, mysqlClient, pageToSave.ID)
 
-		if found.URL != pageToSave.URL {
-			t.Errorf("URL mismatch: expected %s, got %s", pageToSave.URL, found.URL)
-		}
+	// Verify in database
+	var found models.Page
+	if err := mysqlClient.First(&found, pageToSave.ID); err != nil {
+		t.Fatalf("Failed to find page: %v", err)
+	}
 
-		// Cleanup
-		mysqlClient.Delete(&models.Page{}, pageToSave.ID)
+	if found.URL != pageToSave.URL || found.Title != pageTitle {
+		t.Errorf("Page mismatch: expected %s (%s), got %s (%s)", pageToSave.URL, pageTitle, found.URL, found.Title)
 	}
 }
 
@@ -208,46 +311,37 @@ func TestCrawlerDatabaseIntegration(t *testing.T) {
 
 func TestMessageQueueCacheIntegration(t *testing.T) {
 	// Initialize Redis
-	redisClient, err := cache.NewRedisClient(cache.RedisConfig{
-		Addr: "localhost:6379",
-	})
-	if err != nil {
-		t.Skip("Redis not available:", err)
-	}
-	defer redisClient.Close()
+	redisClient := connectRedis(t)
 
 	// Initialize RabbitMQ
-	rabbitClient, err := messagequeue.NewRabbitMQClient(messagequeue.RabbitMQConfig{
-		URL: "amqp://guest:guest@localhost:5672/",
-	})
-	if err != nil {
-		t.Skip("RabbitMQ not available:", err)
-	}
-	defer rabbitClient.Close()
+	rabbitClient := connectRabbitMQ(t)
 
 	// Create queue
 	queueName := "cache-sync-test"
-	rabbitClient.DeclareQueue(queueName, false)
+	if _, err := rabbitClient.DeclareQueue(queueName, false); err != nil {
+		t.Fatalf("Failed to declare queue: %v", err)
+	}
+	defer rabbitClient.DeleteQueue(queueName)
 
 	// Simulate cache invalidation via message queue
 	cacheKey := "sync:test:key"
-	redisClient.Set(cacheKey, "cached_value", 5*time.Minute)
-
-	// Publish invalidation message
-	ctx := context.Background()
-	rabbitClient.Publish(ctx, queueName, []byte(cacheKey))
-
-	// In a real scenario, consumer would delete the cache
-	// For test, we simulate it
-	redisClient.Delete(cacheKey)
-
-	exists, _ := redisClient.Exists(cacheKey)
-	if exists {
-		t.Error("Cache should be invalidated after message")
+	if err := redisClient.Set(cacheKey, "cached_value", 5*time.Minute); err != nil {
+		t.Fatalf("Failed to write cache: %v", err)
 	}
 
-	// Cleanup
-	rabbitClient.DeleteQueue(queueName)
+	// Publish invalidation message
+	if err := rabbitClient.Publish(context.Background(), queueName, []byte(cacheKey)); err != nil {
+		t.Fatalf("Failed to publish: %v", err)
+	}
+
+	// The consumer deletes the key named in the message
+	if err := redisClient.Delete(receive(t, rabbitClient, queueName)); err != nil {
+		t.Fatalf("Failed to delete from cache: %v", err)
+	}
+
+	if exists, err := redisClient.Exists(cacheKey); err != nil || exists {
+		t.Errorf("Cache should be invalidated after message: exists = %v, %v", exists, err)
+	}
 }
 
 // =====================================================
@@ -274,32 +368,12 @@ func TestFullIntegration(t *testing.T) {
 	logger.Info("LRU cache initialized")
 
 	// Initialize Redis
-	redisClient, err := cache.NewRedisClient(cache.RedisConfig{
-		Addr: "localhost:6379",
-	})
-	if err != nil {
-		t.Skip("Redis not available:", err)
-	}
-	defer redisClient.Close()
+	redisClient := connectRedis(t)
 	logger.Info("Redis connected")
 
 	// Initialize MySQL
-	mysqlClient, err := database.NewMySQLClient(database.MySQLConfig{
-		Host:     "localhost",
-		Port:     3306,
-		User:     "root",
-		Password: "password",
-		Database: "golwarc_test",
-	})
-	if err != nil {
-		t.Skip("MySQL not available:", err)
-	}
-	defer mysqlClient.Close()
+	mysqlClient := connectMySQL(t)
 	logger.Info("MySQL connected")
-
-	// Migrate models
-	mysqlClient.Migrate(&models.Page{}, &models.Product{}, &models.Article{})
-	logger.Info("Models migrated")
 
 	// Create crawler service using DI pattern
 	crawlerService := services.NewCrawlerService(logger, redisClient, mysqlClient)
@@ -308,7 +382,8 @@ func TestFullIntegration(t *testing.T) {
 	}
 
 	// Full workflow test
-	testURL := "https://example.com"
+	testURL := servePage(t)
+	cacheKey := fmt.Sprintf("page:%s", testURL)
 
 	// Step 1: Check LRU cache
 	_, lruHit := lruCache.Get(testURL)
@@ -317,26 +392,37 @@ func TestFullIntegration(t *testing.T) {
 	}
 
 	// Step 2: Check Redis cache
-	redisHit, _ := redisClient.Exists(fmt.Sprintf("page:%s", testURL))
+	redisHit, err := redisClient.Exists(cacheKey)
+	if err != nil {
+		t.Fatalf("Failed to read cache: %v", err)
+	}
 	if redisHit {
 		logger.Info("Redis cache hit")
 	}
 
 	// Step 3: Crawl if not cached
 	if !lruHit && !redisHit {
-		crawlErr := crawlerService.CrawlAndStore(testURL)
-		if crawlErr != nil {
-			t.Skip("Network not available:", crawlErr)
+		if crawlErr := crawlerService.CrawlAndStore(testURL); crawlErr != nil {
+			t.Fatalf("Failed to crawl and store: %v", crawlErr)
 		}
+		defer redisClient.Delete(cacheKey)
 
 		// Update LRU cache
 		lruCache.Set(testURL, true)
 	}
 
-	// Step 4: Verify data in database
-	var pages []models.Page
-	mysqlClient.Find(&pages)
-	logger.Info(fmt.Sprintf("Total pages in database: %d", len(pages)))
+	// Step 4: Verify data in database and cache
+	var page models.Page
+	if findErr := mysqlClient.First(&page, "url = ?", testURL); findErr != nil {
+		t.Fatalf("Failed to find page: %v", findErr)
+	}
+	defer removePage(t, mysqlClient, page.ID)
+	if page.Title != pageTitle {
+		t.Errorf("Title mismatch: expected %s, got %s", pageTitle, page.Title)
+	}
+	if cached, cacheErr := redisClient.Exists(cacheKey); cacheErr != nil || !cached {
+		t.Errorf("Page should be cached: exists = %v, %v", cached, cacheErr)
+	}
 
 	// Step 5: Get statistics
 	stats, err := crawlerService.GetStats()
@@ -344,11 +430,6 @@ func TestFullIntegration(t *testing.T) {
 		t.Fatalf("Failed to get stats: %v", err)
 	}
 	logger.Info(fmt.Sprintf("Stats: %v", stats))
-
-	// Verify all components worked together
-	if len(pages) == 0 && !lruHit && !redisHit {
-		t.Log("Warning: No pages crawled, network might be unavailable")
-	}
 
 	logger.Info("Full integration test completed successfully")
 }
@@ -358,12 +439,42 @@ func TestFullIntegration(t *testing.T) {
 // =====================================================
 
 func TestDIContainerIntegration(t *testing.T) {
-	// This test requires a valid config file
-	container, err := inject.NewContainer("../../config.example.yaml")
+	// The container tries each service only once, so wait until all accept connections
+	connectRedis(t)
+	connectMySQL(t)
+	connectRabbitMQ(t)
+
+	redis, mysql, rabbitMQ := redisConfig(t), mysqlConfig(t), rabbitMQConfig(t)
+	configPath := filepath.Join(t.TempDir(), "config.yaml")
+	config := fmt.Sprintf(`
+cache:
+  lru:
+    size: 100
+  redis:
+    addr: %q
+    password: %q
+database:
+  mysql:
+    host: %q
+    port: %d
+    user: %q
+    password: %q
+    database: %q
+message_queue:
+  rabbitmq:
+    url: %q
+`, redis.Addr, redis.Password, mysql.Host, mysql.Port, mysql.User, mysql.Password, mysql.Database, rabbitMQ.URL)
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatalf("Failed to write config: %v", err)
+	}
+	// The container replaces a config it cannot load with defaults that point at localhost
+	if _, err := configs.LoadConfig(configPath); err != nil {
+		t.Fatalf("Failed to load config: %v", err)
+	}
+
+	container, err := inject.NewContainer(configPath)
 	if err != nil {
-		// Try to initialize with minimal setup
-		libs.InitDefaultLogger()
-		t.Skip("Could not initialize container, some services may be unavailable")
+		t.Fatalf("Failed to initialize container: %v", err)
 	}
 	defer container.Close()
 
@@ -375,6 +486,14 @@ func TestDIContainerIntegration(t *testing.T) {
 	// Verify config is loaded
 	if container.Config == nil {
 		t.Error("Config should not be nil")
+	}
+
+	// Verify the container is connected to every configured service
+	health := container.Health()
+	for _, service := range []string{"lru_cache", "redis", "mysql", "rabbitmq"} {
+		if !health[service] {
+			t.Errorf("%s should be healthy", service)
+		}
 	}
 
 	container.Logger.Info("DI Container integration test passed")
@@ -390,34 +509,18 @@ func TestCompletePipeline(t *testing.T) {
 	defer libs.Sync()
 	logger := libs.GetLogger()
 
-	// Redis
-	redisClient, err := cache.NewRedisClient(cache.RedisConfig{Addr: "localhost:6379"})
-	if err != nil {
-		t.Skip("Redis not available:", err)
-	}
-	defer redisClient.Close()
-
-	// MySQL
-	mysqlClient, err := database.NewMySQLClient(database.MySQLConfig{
-		Host: "localhost", Port: 3306, User: "root", Password: "password", Database: "golwarc_test",
-	})
-	if err != nil {
-		t.Skip("MySQL not available:", err)
-	}
-	defer mysqlClient.Close()
-
-	// RabbitMQ
-	rabbitClient, err := messagequeue.NewRabbitMQClient(messagequeue.RabbitMQConfig{
-		URL: "amqp://guest:guest@localhost:5672/",
-	})
-	if err != nil {
-		t.Skip("RabbitMQ not available:", err)
-	}
-	defer rabbitClient.Close()
+	redisClient := connectRedis(t)
+	mysqlClient := connectMySQL(t)
+	rabbitClient := connectRabbitMQ(t)
 
 	// Setup
-	mysqlClient.Migrate(&models.Page{})
-	rabbitClient.DeclareQueue("crawl-events", false)
+	if err := mysqlClient.Migrate(&models.Page{}); err != nil {
+		t.Fatalf("Failed to migrate: %v", err)
+	}
+	if _, err := rabbitClient.DeclareQueue("crawl-events", false); err != nil {
+		t.Fatalf("Failed to declare queue: %v", err)
+	}
+	defer rabbitClient.DeleteQueue("crawl-events")
 
 	// Crawler
 	crawler := crawlers.NewDefaultCollyClient()
@@ -433,33 +536,41 @@ func TestCompletePipeline(t *testing.T) {
 	})
 
 	// Execute pipeline
-	testURL := "https://example.com"
+	testURL := servePage(t)
 
 	// 1. Crawl
 	logger.Info("Step 1: Crawling...")
 	if err := crawler.Visit(testURL); err != nil {
-		t.Skip("Network not available:", err)
+		t.Fatalf("Failed to crawl: %v", err)
 	}
 	crawler.Wait()
 
 	if crawledPage == nil {
-		t.Skip("No page crawled, network issue")
+		t.Fatal("No page crawled")
 	}
 
 	// 2. Cache
 	logger.Info("Step 2: Caching...")
 	cacheKey := fmt.Sprintf("page:%s", testURL)
-	redisClient.SetJSON(cacheKey, crawledPage, 24*time.Hour)
+	if err := redisClient.SetJSON(cacheKey, crawledPage, 24*time.Hour); err != nil {
+		t.Fatalf("Failed to write cache: %v", err)
+	}
+	defer redisClient.Delete(cacheKey)
 
 	// 3. Save to DB
 	logger.Info("Step 3: Saving to database...")
-	mysqlClient.Create(crawledPage)
+	if err := mysqlClient.Create(crawledPage); err != nil {
+		t.Fatalf("Failed to save page: %v", err)
+	}
+	defer removePage(t, mysqlClient, crawledPage.ID)
 
 	// 4. Publish event
 	logger.Info("Step 4: Publishing event...")
 	ctx := context.Background()
 	eventMsg := fmt.Sprintf(`{"event":"page_crawled","url":"%s","page_id":%d}`, testURL, crawledPage.ID)
-	rabbitClient.Publish(ctx, "crawl-events", []byte(eventMsg))
+	if err := rabbitClient.Publish(ctx, "crawl-events", []byte(eventMsg)); err != nil {
+		t.Fatalf("Failed to publish: %v", err)
+	}
 
 	// Verify all steps
 	logger.Info("Verifying pipeline...")
@@ -476,10 +587,10 @@ func TestCompletePipeline(t *testing.T) {
 		t.Errorf("Database verification failed: %v", err)
 	}
 
-	logger.Info("Complete pipeline test passed!")
+	// Verify event
+	if got := receive(t, rabbitClient, "crawl-events"); got != eventMsg {
+		t.Errorf("Event mismatch: expected %s, got %s", eventMsg, got)
+	}
 
-	// Cleanup
-	redisClient.Delete(cacheKey)
-	mysqlClient.Delete(&models.Page{}, crawledPage.ID)
-	rabbitClient.DeleteQueue("crawl-events")
+	logger.Info("Complete pipeline test finished")
 }

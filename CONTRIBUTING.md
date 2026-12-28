@@ -25,6 +25,9 @@ make test
 
 # Run with coverage
 make test-coverage
+
+# Run the end-to-end tests in their own containers (needs Docker)
+make test-e2e
 ```
 
 ### Running Linter

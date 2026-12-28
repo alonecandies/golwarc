@@ -3,6 +3,8 @@ package crawlers
 import (
 	"fmt"
 	"net/http"
+	neturl "net/url"
+	"strings"
 	"time"
 
 	"github.com/anaskhan96/soup"
@@ -29,9 +31,6 @@ func NewSoupClient(config SoupConfig) *SoupClient {
 		config.Timeout = 30 * time.Second
 	}
 
-	// Configure soup
-	soup.Header("User-Agent", config.UserAgent)
-
 	return &SoupClient{
 		userAgent: config.UserAgent,
 		timeout:   config.Timeout,
@@ -48,55 +47,62 @@ func NewDefaultSoupClient() *SoupClient {
 
 // Get fetches and parses a URL, returning a soup.Root
 func (c *SoupClient) Get(url string) (soup.Root, error) {
-	resp, err := soup.Get(url)
-	if err != nil {
-		return soup.Root{}, fmt.Errorf("failed to fetch URL: %w", err)
-	}
-
-	doc := soup.HTMLParse(resp)
-	return doc, nil
+	return c.GetWithHeaders(url, nil)
 }
 
 // GetWithHeaders fetches a URL with custom headers
 func (c *SoupClient) GetWithHeaders(url string, headers map[string]string) (soup.Root, error) {
-	// Set custom headers
-	for key, value := range headers {
-		soup.Header(key, value)
-	}
-
-	return c.Get(url)
-}
-
-// Post sends a POST request and parses the response
-func (c *SoupClient) Post(url string, data map[string]string) (soup.Root, error) {
-	// Note: soup library has limited POST support, using http.Client instead
-	client := &http.Client{Timeout: c.timeout}
-
-	req, err := http.NewRequest("POST", url, nil)
+	req, err := http.NewRequest("GET", url, nil)
 	if err != nil {
-		return soup.Root{}, err
+		return soup.Root{}, fmt.Errorf("failed to fetch URL: %w", err)
 	}
 
 	req.Header.Set("User-Agent", c.userAgent)
-
-	// Add form data
-	q := req.URL.Query()
-	for key, value := range data {
-		q.Add(key, value)
+	for key, value := range headers {
+		req.Header.Set(key, value)
 	}
-	req.URL.RawQuery = q.Encode()
+
+	return c.fetch(req)
+}
+
+// fetch sends a request and parses the response
+func (c *SoupClient) fetch(req *http.Request) (soup.Root, error) {
+	// Note: soup.Get and soup.Post send the headers of a global map that all clients
+	// share, using http.Client instead
+	client := &http.Client{Timeout: c.timeout}
 
 	resp, err := client.Do(req)
 	if err != nil {
-		return soup.Root{}, err
+		return soup.Root{}, fmt.Errorf("failed to fetch URL: %w", err)
 	}
 	defer func() {
 		_ = resp.Body.Close() // Error intentionally ignored on close
 	}()
 
-	// Parse response
-	doc := soup.HTMLParse("")
-	return doc, nil
+	page, err := readUTF8(resp.Body, resp.Header.Get("Content-Type"))
+	if err != nil {
+		return soup.Root{}, fmt.Errorf("failed to fetch URL: %w", err)
+	}
+
+	return soup.HTMLParse(string(page)), nil
+}
+
+// Post sends form data in a POST request and parses the response
+func (c *SoupClient) Post(url string, data map[string]string) (soup.Root, error) {
+	form := neturl.Values{}
+	for key, value := range data {
+		form.Set(key, value)
+	}
+
+	req, err := http.NewRequest("POST", url, strings.NewReader(form.Encode()))
+	if err != nil {
+		return soup.Root{}, fmt.Errorf("failed to fetch URL: %w", err)
+	}
+
+	req.Header.Set("User-Agent", c.userAgent)
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+
+	return c.fetch(req)
 }
 
 // FindAll finds all elements matching the tag and attributes

@@ -9,12 +9,12 @@ import (
 // Page represents a crawled web page
 type Page struct {
 	ID        uint           `gorm:"primaryKey" json:"id"`
-	URL       string         `gorm:"uniqueIndex;not null;size:2048" json:"url"`
+	URL       string         `gorm:"uniqueIndex:,composite:url_hash,expression:(MD5(url));index:,length:768;not null;size:2048" json:"url"` // MySQL indexes at most 768 characters, hence the hash
 	Title     string         `gorm:"size:512" json:"title"`
-	Content   string         `gorm:"type:longtext" json:"content"`
+	Content   string         `json:"content"`
 	Status    int            `gorm:"default:200" json:"status"`
 	Domain    string         `gorm:"index;size:255" json:"domain"`
-	HTML      string         `gorm:"type:longtext" json:"html,omitempty"`
+	HTML      string         `json:"html,omitempty"`
 	Headers   string         `gorm:"type:text" json:"headers,omitempty"`
 	CreatedAt time.Time      `json:"created_at"`
 	UpdatedAt time.Time      `json:"updated_at"`

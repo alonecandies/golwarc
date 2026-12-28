@@ -36,7 +36,10 @@ func CreateTLSConfig(cfg *TLSConfig) (*tls.Config, error) {
 	}
 
 	// Load client certificate and key if provided
-	if cfg.ClientCert != "" && cfg.ClientKey != "" {
+	if (cfg.ClientCert == "") != (cfg.ClientKey == "") {
+		return nil, errors.New("a client certificate and a client key are only used together")
+	}
+	if cfg.ClientCert != "" {
 		if err := loadClientCertificate(tlsConfig, cfg.ClientCert, cfg.ClientKey); err != nil {
 			return nil, err
 		}

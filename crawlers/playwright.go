@@ -3,6 +3,7 @@ package crawlers
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"time"
 
 	"github.com/playwright-community/playwright-go"
@@ -15,6 +16,7 @@ type PlaywrightClient struct {
 	page      playwright.Page
 	ctx       context.Context
 	rateLimit time.Duration
+	timeout   time.Duration
 }
 
 // PlaywrightConfig holds Playwright configuration
@@ -77,12 +79,18 @@ func NewPlaywrightClient(config PlaywrightConfig) (*PlaywrightClient, error) {
 		page:      page,
 		ctx:       context.Background(),
 		rateLimit: config.RateLimit,
+		timeout:   config.Timeout,
 	}, nil
 }
 
 // NewPage creates a new page
 func (p *PlaywrightClient) NewPage() (playwright.Page, error) {
-	return p.browser.NewPage()
+	page, err := p.browser.NewPage()
+	if err != nil {
+		return nil, err
+	}
+	page.SetDefaultTimeout(float64(p.timeout.Milliseconds()))
+	return page, nil
 }
 
 // Navigate navigates to a URL with rate limiting
@@ -230,12 +238,18 @@ func (p *PlaywrightClient) SetExtraHTTPHeaders(headers map[string]string) error 
 	return p.page.SetExtraHTTPHeaders(headers)
 }
 
-// AddCookie adds a cookie
+// AddCookie adds a cookie. An empty domain stands for the site of the current page.
 func (p *PlaywrightClient) AddCookie(name, value, domain string) error {
-	cookie := playwright.OptionalCookie{
-		Name:   name,
-		Value:  value,
-		Domain: &domain,
+	cookie := playwright.OptionalCookie{Name: name, Value: value}
+	if domain != "" {
+		cookie.Domain = &domain
+		cookie.Path = playwright.String("/") // Playwright rejects a domain without a path
+	} else {
+		page, err := url.Parse(p.page.URL())
+		if err != nil {
+			return err
+		}
+		cookie.URL = playwright.String(page.Scheme + "://" + page.Host + "/") // the URL names the path too
 	}
 	if len(p.browser.Contexts()) > 0 {
 		return p.browser.Contexts()[0].AddCookies([]playwright.OptionalCookie{cookie})

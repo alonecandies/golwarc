@@ -86,7 +86,7 @@ crawlers:
 
 #### 4. Validate All Input
 
-- All crawler URLs are validated for SSRF protection
+- The crawlers do not validate URLs: check them before you crawl (see [URL Validation](#url-validation))
 - Never trust user input
 - Sanitize data before storage
 
@@ -140,13 +140,13 @@ chmod 600 .env
 
 ### URL Validation
 
-Golwarc includes SSRF protection that blocks:
+The crawlers fetch every URL they are given, internal addresses included. Check a URL from an untrusted source with `libs.NewValidator().ValidateURL(url)` before you pass it to a crawler. It blocks:
 
 - `file://` and `javascript://` schemes
 - Localhost and loopback addresses
 - Private IP ranges (10.x.x.x, 192.168.x.x, 172.16-31.x.x)
 
-However, always validate and sanitize URLs from untrusted sources.
+It does not cover redirects, and links found during a crawl need the same check.
 
 ### Rate Limiting
 

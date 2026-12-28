@@ -11,10 +11,10 @@ type Article struct {
 	ID          uint           `gorm:"primaryKey" json:"id"`
 	Title       string         `gorm:"not null;size:512" json:"title"`
 	Author      string         `gorm:"index;size:255" json:"author"`
-	Content     string         `gorm:"type:longtext" json:"content"`
+	Content     string         `json:"content"`
 	Summary     string         `gorm:"type:text" json:"summary"`
 	PublishedAt *time.Time     `json:"published_at"`
-	SourceURL   string         `gorm:"uniqueIndex;not null;size:2048" json:"source_url"`
+	SourceURL   string         `gorm:"uniqueIndex:,composite:source_url_hash,expression:(MD5(source_url));index:,length:768;not null;size:2048" json:"source_url"` // MySQL indexes at most 768 characters, hence the hash
 	SourceName  string         `gorm:"index;size:255" json:"source_name"`
 	Category    string         `gorm:"index;size:255" json:"category"`
 	Tags        string         `gorm:"type:text" json:"tags"` // JSON array or comma-separated

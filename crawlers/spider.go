@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/PuerkitoBio/goquery"
@@ -23,7 +24,7 @@ type Spider struct {
 	userAgent   string
 	delay       time.Duration
 	onDocument  func(doc *goquery.Document, url string) error
-	running     bool
+	running     atomic.Bool
 	wg          sync.WaitGroup
 }
 
@@ -61,7 +62,6 @@ func NewSpider(config SpiderConfig) *Spider {
 		delay:       config.Delay,
 		visited:     make(map[string]bool),
 		queue:       []string{},
-		running:     false,
 	}
 }
 
@@ -100,16 +100,14 @@ func (s *Spider) OnDocument(handler func(doc *goquery.Document, url string) erro
 
 // Run starts the crawler
 func (s *Spider) Run() error {
-	if s.running {
+	if !s.running.CompareAndSwap(false, true) {
 		return fmt.Errorf("spider is already running")
 	}
-
-	s.running = true
-	defer func() { s.running = false }()
+	defer s.running.Store(false)
 
 	sem := make(chan struct{}, s.concurrency)
 
-	for len(s.queue) > 0 {
+	for {
 		s.queueMu.Lock()
 		if len(s.queue) == 0 {
 			s.queueMu.Unlock()
@@ -250,12 +248,12 @@ func (s *Spider) ResolveURL(baseURL, relativeURL string) (string, error) {
 
 // Stop stops the crawler
 func (s *Spider) Stop() {
-	s.running = false
+	s.running.Store(false)
 }
 
 // IsRunning checks if the spider is currently running
 func (s *Spider) IsRunning() bool {
-	return s.running
+	return s.running.Load()
 }
 
 // ClearVisited clears the visited URLs map

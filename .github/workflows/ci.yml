@@ -119,13 +119,13 @@ jobs:
         run: go mod download
 
       - name: Start test services
-        run: docker-compose -f docker/docker-compose.test.yaml up -d
+        run: docker compose -f docker/docker-compose.test.yaml up -d
 
       - name: Wait for services to be ready
         run: |
           echo "Waiting for services to be healthy..."
           sleep 30
-          docker-compose -f docker/docker-compose.test.yaml ps
+          docker compose -f docker/docker-compose.test.yaml ps
 
       - name: Run integration tests
         run: go test -v -race -tags=integration ./tests/...
@@ -135,10 +135,11 @@ jobs:
           TEST_MYSQL_PORT: "3306"
           TEST_POSTGRES_HOST: "localhost"
           TEST_POSTGRES_PORT: "5432"
+          TEST_RABBITMQ_URL: "amqp://guest:guest@localhost:5672/"
 
       - name: Stop test services
         if: always()
-        run: docker-compose -f docker/docker-compose.test.yaml down -v
+        run: docker compose -f docker/docker-compose.test.yaml down -v
 
   build:
     name: Build

@@ -3,9 +3,12 @@ package crawlers
 import (
 	"context"
 	"fmt"
+	"time"
 
 	"github.com/MontFerret/ferret/pkg/compiler"
 	"github.com/MontFerret/ferret/pkg/drivers"
+	"github.com/MontFerret/ferret/pkg/drivers/cdp"
+	"github.com/MontFerret/ferret/pkg/drivers/http"
 	"github.com/MontFerret/ferret/pkg/runtime"
 )
 
@@ -13,23 +16,54 @@ import (
 type FerretClient struct {
 	compiler *compiler.Compiler
 	ctx      context.Context
+	cdp      *cdp.Driver // nil unless FerretConfig.UseCDP is set
 }
 
 // FerretConfig holds Ferret configuration
 type FerretConfig struct {
-	UseCDP bool // Use Chrome DevTools Protocol driver
+	UseCDP     bool          // Use Chrome DevTools Protocol driver (needs a Chrome listening on 127.0.0.1:9222)
+	Timeout    time.Duration // Limit for each request of the HTTP driver (default 30s)
+	MaxRetries int           // How often the HTTP driver repeats a request after an error or a 5xx response (default 0)
 }
 
 // NewFerretClient creates a new Ferret FQL client
 func NewFerretClient(config FerretConfig) (*FerretClient, error) {
-	ctx := context.Background()
+	client := &FerretClient{compiler: compiler.New()}
 
-	comp := compiler.New()
+	if config.Timeout == 0 {
+		config.Timeout = 30 * time.Second
+	}
+	options := []http.Option{
+		http.WithTimeout(config.Timeout),
+		http.WithMaxRetries(config.MaxRetries + 1), // the driver counts the first request too
+	}
 
-	return &FerretClient{
-		compiler: comp,
-		ctx:      ctx,
-	}, nil
+	// DOCUMENT and PARSE look up their HTML driver in the context
+	client.ctx = drivers.WithContext(context.Background(), ferretHTTPDriver{
+		Driver:   http.NewDriver(append(options, http.WithCustomTransport(newUTF8Transport()))...),
+		original: http.NewDriver(options...),
+	})
+	if config.UseCDP {
+		client.cdp = cdp.NewDriver()
+		client.ctx = drivers.WithContext(client.ctx, client.cdp, drivers.AsDefault())
+	}
+
+	return client, nil
+}
+
+// ferretHTTPDriver loads pages as UTF-8, whatever their charset is
+type ferretHTTPDriver struct {
+	*http.Driver
+	original *http.Driver
+}
+
+// Open loads a page. With a charset option in the query the driver converts the page
+// itself, so it must get the original.
+func (d ferretHTTPDriver) Open(ctx context.Context, params drivers.Params) (drivers.HTMLPage, error) {
+	if params.Charset != "" {
+		return d.original.Open(ctx, params)
+	}
+	return d.Driver.Open(ctx, params)
 }
 
 // NewDefaultFerretClient creates a Ferret client with HTTP driver
@@ -77,73 +111,77 @@ func (f *FerretClient) ExecuteWithParams(query string, params map[string]interfa
 	return result, nil
 }
 
-// ParseHTML parses HTML content using FQL
+// ParseHTML parses HTML content and runs an FQL query in which doc is the parsed page
 func (f *FerretClient) ParseHTML(html string, query string) ([]byte, error) {
 	fql := fmt.Sprintf(`
-		LET doc = PARSE(%s, "html")
+		LET doc = PARSE(@html)
 		%s
-	`, html, query)
+	`, query)
 
-	return f.Execute(fql)
+	return f.ExecuteWithParams(fql, map[string]interface{}{"html": html})
 }
 
 // LoadDocument loads a document from a URL using FQL
 func (f *FerretClient) LoadDocument(url string) ([]byte, error) {
-	query := fmt.Sprintf(`
-		LET doc = DOCUMENT("%s")
+	query := `
+		LET doc = DOCUMENT(@url)
 		RETURN doc
-	`, url)
+	`
 
-	return f.Execute(query)
+	return f.ExecuteWithParams(query, map[string]interface{}{"url": url})
 }
 
 // ExtractLinks extracts all links from a URL
 func (f *FerretClient) ExtractLinks(url string) ([]byte, error) {
-	query := fmt.Sprintf(`
-		LET doc = DOCUMENT("%s")
+	query := `
+		LET doc = DOCUMENT(@url)
 		LET links = (
 			FOR link IN ELEMENTS(doc, "a")
 			RETURN link.attributes.href
 		)
 		RETURN links
-	`, url)
+	`
 
-	return f.Execute(query)
+	return f.ExecuteWithParams(query, map[string]interface{}{"url": url})
 }
 
 // ExtractText extracts text content from elements matching a selector
 func (f *FerretClient) ExtractText(url, selector string) ([]byte, error) {
-	query := fmt.Sprintf(`
-		LET doc = DOCUMENT("%s")
+	query := `
+		LET doc = DOCUMENT(@url)
 		LET texts = (
-			FOR el IN ELEMENTS(doc, "%s")
+			FOR el IN ELEMENTS(doc, @selector)
 			RETURN el.innerText
 		)
 		RETURN texts
-	`, url, selector)
+	`
 
-	return f.Execute(query)
+	return f.ExecuteWithParams(query, map[string]interface{}{"url": url, "selector": selector})
 }
 
 // ExtractAttributes extracts specific attributes from elements
 func (f *FerretClient) ExtractAttributes(url, selector, attribute string) ([]byte, error) {
-	query := fmt.Sprintf(`
-		LET doc = DOCUMENT("%s")
+	query := `
+		LET doc = DOCUMENT(@url)
 		LET attrs = (
-			FOR el IN ELEMENTS(doc, "%s")
-			RETURN el.attributes.%s
+			FOR el IN ELEMENTS(doc, @selector)
+			RETURN el.attributes[@attribute]
 		)
 		RETURN attrs
-	`, url, selector, attribute)
+	`
 
-	return f.Execute(query)
+	return f.ExecuteWithParams(query, map[string]interface{}{
+		"url":       url,
+		"selector":  selector,
+		"attribute": attribute,
+	})
 }
 
 // ScrapeTable scrapes a table from a URL
 func (f *FerretClient) ScrapeTable(url, tableSelector string) ([]byte, error) {
-	query := fmt.Sprintf(`
-		LET doc = DOCUMENT("%s")
-		LET table = ELEMENT(doc, "%s")
+	query := `
+		LET doc = DOCUMENT(@url)
+		LET table = ELEMENT(doc, @selector)
 		LET rows = (
 			FOR row IN ELEMENTS(table, "tr")
 			LET cells = (
@@ -153,15 +191,15 @@ func (f *FerretClient) ScrapeTable(url, tableSelector string) ([]byte, error) {
 			RETURN cells
 		)
 		RETURN rows
-	`, url, tableSelector)
+	`
 
-	return f.Execute(query)
+	return f.ExecuteWithParams(query, map[string]interface{}{"url": url, "selector": tableSelector})
 }
 
 // ExampleExtractArticles demonstrates extracting articles from a news site
 func (f *FerretClient) ExampleExtractArticles(url string) ([]byte, error) {
-	query := fmt.Sprintf(`
-		LET doc = DOCUMENT("%s")
+	query := `
+		LET doc = DOCUMENT(@url)
 		LET articles = (
 			FOR article IN ELEMENTS(doc, "article")
 			LET title = ELEMENT(article, "h2")
@@ -175,15 +213,15 @@ func (f *FerretClient) ExampleExtractArticles(url string) ([]byte, error) {
 			}
 		)
 		RETURN articles
-	`, url)
+	`
 
-	return f.Execute(query)
+	return f.ExecuteWithParams(query, map[string]interface{}{"url": url})
 }
 
 // ExampleExtractProducts demonstrates extracting products from an e-commerce site
 func (f *FerretClient) ExampleExtractProducts(url string) ([]byte, error) {
-	query := fmt.Sprintf(`
-		LET doc = DOCUMENT("%s")
+	query := `
+		LET doc = DOCUMENT(@url)
 		LET products = (
 			FOR product IN ELEMENTS(doc, ".product")
 			LET name = ELEMENT(product, ".product-name")
@@ -197,9 +235,9 @@ func (f *FerretClient) ExampleExtractProducts(url string) ([]byte, error) {
 			}
 		)
 		RETURN products
-	`, url)
+	`
 
-	return f.Execute(query)
+	return f.ExecuteWithParams(query, map[string]interface{}{"url": url})
 }
 
 // GetCompiler returns the underlying Ferret compiler for advanced operations
@@ -209,7 +247,10 @@ func (f *FerretClient) GetCompiler() *compiler.Compiler {
 
 // Close closes the Ferret client
 func (f *FerretClient) Close() error {
-	// Ferret doesn't require explicit cleanup
+	// Only the CDP driver keeps a connection open
+	if f.cdp != nil {
+		return f.cdp.Close()
+	}
 	return nil
 }
 

@@ -18,9 +18,9 @@ cache:
     password: ""
     db: 0
     # TLS configuration - RECOMMENDED for production
-    # For development: set enabled: false or insecure_skip_verify: true
+    # Set your own paths first: the application does not start if a file is missing
     tls:
-      enabled: true # Enable TLS for production
+      enabled: false # Set to true for production
       ca_cert: "/path/to/ca.crt"
       client_cert: "/path/to/client.crt"
       client_key: "/path/to/client.key"
@@ -35,9 +35,9 @@ database:
     database: golwarc
     charset: utf8mb4
     # TLS configuration - RECOMMENDED for production
-    # For development: set enabled: false or insecure_skip_verify: true
+    # Set your own paths first: the application does not start if a file is missing
     tls:
-      enabled: true # Enable TLS for production
+      enabled: false # Set to true for production
       ca_cert: "/path/to/ca.crt"
       client_cert: "/path/to/client.crt"
       client_key: "/path/to/client.key"

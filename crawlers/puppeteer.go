@@ -2,9 +2,16 @@ package crawlers
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"os"
+	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/dom"
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/runtime"
 	"github.com/chromedp/chromedp"
 )
 
@@ -19,6 +26,7 @@ type PuppeteerClient struct {
 type PuppeteerConfig struct {
 	Headless bool
 	Timeout  time.Duration
+	ExecPath string // Chrome or Chromium binary; empty searches the usual install locations
 }
 
 // NewPuppeteerClient creates a new chromedp-based client (Puppeteer-like)
@@ -29,17 +37,26 @@ func NewPuppeteerClient(config PuppeteerConfig) (*PuppeteerClient, error) {
 		chromedp.Flag("no-sandbox", true),
 		chromedp.Flag("disable-dev-shm-usage", true),
 	)
+	if config.ExecPath != "" {
+		opts = append(opts, chromedp.ExecPath(config.ExecPath))
+	}
 
-	allocCtx, _ := chromedp.NewExecAllocator(context.Background(), opts...)
-	ctx, cancel := chromedp.NewContext(allocCtx)
+	allocCtx, cancelAlloc := chromedp.NewExecAllocator(context.Background(), opts...)
+	ctx, cancelBrowser := chromedp.NewContext(allocCtx)
 
+	cancelTimeout := context.CancelFunc(func() {})
 	if config.Timeout > 0 {
-		ctx, cancel = context.WithTimeout(ctx, config.Timeout)
+		ctx, cancelTimeout = context.WithTimeout(ctx, config.Timeout)
 	}
 
 	return &PuppeteerClient{
-		ctx:    ctx,
-		cancel: cancel,
+		ctx: ctx,
+		// cancelBrowser waits for the browser to exit, but only may be called once.
+		cancel: sync.OnceFunc(func() {
+			cancelBrowser()
+			cancelTimeout()
+			cancelAlloc()
+		}),
 	}, nil
 }
 
@@ -68,12 +85,51 @@ func (p *PuppeteerClient) SendKeys(selector, keys string) error {
 
 // SetValue sets the value of an input element
 func (p *PuppeteerClient) SetValue(selector, value string) error {
-	return chromedp.Run(p.ctx, chromedp.SetValue(selector, value))
+	return chromedp.Run(p.ctx, setValue(selector, value))
 }
 
 // Clear clears an input element
 func (p *PuppeteerClient) Clear(selector string) error {
-	return chromedp.Run(p.ctx, chromedp.Clear(selector))
+	return chromedp.Run(p.ctx, setValue(selector, ""))
+}
+
+// setValueJS uses the setter of the element's type. React puts a setter of its own on
+// the element, and ignores the events if that one has seen the value before. chromedp
+// leaves an empty string out of the arguments.
+const setValueJS = `function(value = '') {
+	if (!('value' in this)) throw new Error('not a form field');
+	const set = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(this), 'value')?.set;
+	if (set) set.call(this, value); else this.value = value;
+	this.dispatchEvent(new Event('input', {bubbles: true}));
+	this.dispatchEvent(new Event('change', {bubbles: true}));
+	return this.value;
+}`
+
+// setValue sets the value of a form field. chromedp.Clear leaves typed text in place,
+// and chromedp.SetValue goes unnoticed by React.
+func setValue(selector, value string) chromedp.Action {
+	return chromedp.QueryAfter(selector, func(ctx context.Context, _ runtime.ExecutionContextID, nodes ...*cdp.Node) error {
+		if len(nodes) == 0 {
+			return fmt.Errorf("selector %q did not match a form field", selector)
+		}
+		object, err := dom.ResolveNode().WithNodeID(nodes[0].NodeID).Do(ctx)
+		if err != nil {
+			return err
+		}
+		defer func() {
+			_ = runtime.ReleaseObject(object.ObjectID).Do(ctx) // Error intentionally ignored, the page may be gone
+		}()
+
+		var got string
+		err = chromedp.CallFunctionOn(setValueJS, &got, func(params *runtime.CallFunctionOnParams) *runtime.CallFunctionOnParams {
+			return params.WithObjectID(object.ObjectID)
+		}, value).Do(ctx)
+		// A field that cannot be empty, such as a range, goes back to its default
+		if err == nil && got != value && value != "" {
+			err = fmt.Errorf("could not set the value of selector %q", selector)
+		}
+		return err
+	})
 }
 
 // Evaluate executes JavaScript code
@@ -95,7 +151,7 @@ func (p *PuppeteerClient) Screenshot(path string) error {
 
 	// Save to file if path is provided
 	if path != "" {
-		return chromedp.Run(p.ctx, chromedp.FullScreenshot(&buf, 100))
+		return os.WriteFile(path, buf, 0o644)
 	}
 
 	return nil
@@ -210,25 +266,31 @@ func (p *PuppeteerClient) Blur(selector string) error {
 // QuerySelectorAll returns multiple elements matching selector
 func (p *PuppeteerClient) QuerySelectorAll(selector string) ([]string, error) {
 	var nodes []string
+	quoted, err := json.Marshal(selector) // a JavaScript string literal
+	if err != nil {
+		return nil, err
+	}
 	script := fmt.Sprintf(`
-		Array.from(document.querySelectorAll('%s')).map(el => el.outerHTML)
-	`, selector)
-	err := chromedp.Run(p.ctx, chromedp.Evaluate(script, &nodes))
+		Array.from(document.querySelectorAll(%s)).map(el => el.outerHTML)
+	`, quoted)
+	err = chromedp.Run(p.ctx, chromedp.Evaluate(script, &nodes))
 	return nodes, err
 }
 
-// AddCookie adds a cookie
+// AddCookie adds a cookie. An empty domain stands for the site of the current page.
 func (p *PuppeteerClient) AddCookie(name, value, domain string) error {
-	//  Set cookie using chromedp.ActionFunc
-	return chromedp.Run(p.ctx, chromedp.ActionFunc(func(ctx context.Context) error {
-		// Cookie setting via JavaScript
-		script := fmt.Sprintf(`document.cookie = "%s=%s; domain=%s"`, name, value, domain)
-		var res interface{}
-		return chromedp.Evaluate(script, &res).Do(ctx)
-	}))
+	cookie := network.SetCookie(name, value).WithDomain(domain).WithPath("/")
+	if domain == "" {
+		page, err := p.GetLocation()
+		if err != nil {
+			return err
+		}
+		cookie = cookie.WithURL(page)
+	}
+	return chromedp.Run(p.ctx, cookie)
 }
 
-// Close closes the browser context
+// Close closes the browser and waits for it to exit
 func (p *PuppeteerClient) Close() error {
 	p.cancel()
 	return nil

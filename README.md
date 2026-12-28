@@ -34,7 +34,7 @@ Comprehensive documentation is available to help you understand and use Golwarc 
 
 ### 🗄️ Database Support
 
-- **MySQL** - Full GORM integration with connection pooling
+- **MySQL** (8.0.13 or later) - Full GORM integration with connection pooling
 - **PostgreSQL** - GORM-based with transaction support
 - **ClickHouse** - Optimized for analytical workloads
 - **BigTable** - Google Cloud BigTable client
@@ -365,7 +365,12 @@ go test -cover ./tests/...
 go test ./tests/cache/
 go test ./tests/configs/
 go test ./tests/models/
+
+# Run the end-to-end tests (needs Docker with the Compose plugin)
+make test-e2e
 ```
+
+`make test-e2e` starts Redis, MySQL and RabbitMQ in their own containers on free ports, runs `tests/e2e` against them and removes them again. It does not use services that already run on your machine.
 
 ## Project Structure
 
@@ -446,7 +451,7 @@ go run github.com/playwright-community/playwright-go/cmd/playwright install
 
 Ensure you have the following services running:
 
-- MySQL (port 3306)
+- MySQL 8.0.13 or later (port 3306)
 - PostgreSQL (port 5432)
 - ClickHouse (port 9000)
 - Redis (port 6379)
@@ -579,7 +584,7 @@ A: Yes! Use LRU as L1 cache and Redis as L2 for multi-tier caching.
 ### Testing
 
 **Q: Why do tests skip?**  
-A: Tests skip when external services aren't available. Use `make docker-up` to start all services.
+A: Tests skip when the service they need isn't available. `make test-e2e` brings its own services. For the other tests, see [Tests skip with "service not available"](TROUBLESHOOTING.md#issue-tests-skip-with-service-not-available).
 
 **Q: How do I run only unit tests?**  
 A: Unit tests that don't require external services will run:

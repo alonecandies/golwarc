@@ -164,6 +164,8 @@ go test -bench=BenchmarkRedisOperations ./tests/benchmarks/
 go test -bench=. ./tests/benchmarks/ | tee benchmark-results.txt
 ```
 
+The Redis benchmarks skip unless `TEST_REDIS_ADDR` names a server. They empty its database 1, so use the test services from [Troubleshooting](TROUBLESHOOTING.md), not a Redis with data in it.
+
 ### Interpreting Results
 
 ```

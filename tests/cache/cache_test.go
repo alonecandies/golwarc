@@ -71,20 +71,15 @@ func TestLRUCachePeek(t *testing.T) {
 }
 
 func TestRedisClient(t *testing.T) {
-	// Skip if Redis is not available
-	client, err := cache.NewRedisClient(cache.RedisConfig{
-		Addr:     "localhost:6379",
-		Password: "",
-		DB:       0,
-	})
-	if err != nil {
-		t.Skip("Redis not available:", err)
+	client, skip := setupRedisTest(t)
+	if skip {
+		return
 	}
-	defer client.Close()
+	defer cleanupRedisTest(client)
 
 	// Test Set and Get
 	key := "test:key"
-	err = client.Set(key, "value", time.Minute)
+	err := client.Set(key, "value", time.Minute)
 	if err != nil {
 		t.Fatalf("Failed to set key: %v", err)
 	}
@@ -113,15 +108,11 @@ func TestRedisClient(t *testing.T) {
 }
 
 func TestRedisJSON(t *testing.T) {
-	client, err := cache.NewRedisClient(cache.RedisConfig{
-		Addr:     "localhost:6379",
-		Password: "",
-		DB:       0,
-	})
-	if err != nil {
-		t.Skip("Redis not available:", err)
+	client, skip := setupRedisTest(t)
+	if skip {
+		return
 	}
-	defer client.Close()
+	defer cleanupRedisTest(client)
 
 	type TestStruct struct {
 		Name  string
@@ -132,7 +123,7 @@ func TestRedisJSON(t *testing.T) {
 	key := "test:json"
 
 	// Test SetJSON
-	err = client.SetJSON(key, data, time.Minute)
+	err := client.SetJSON(key, data, time.Minute)
 	if err != nil {
 		t.Fatalf("Failed to set JSON: %v", err)
 	}

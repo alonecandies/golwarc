@@ -11,19 +11,11 @@ import (
 
 // TestRedisClient_NewRedisClient tests Redis client initialization
 func TestRedisClient_NewRedisClient(t *testing.T) {
-	// Skip if Redis is not available
-	config := cache.RedisConfig{
-		Addr:     "localhost:6379",
-		Password: "",
-		DB:       0,
-	}
-
-	client, err := cache.NewRedisClient(config)
-	if err != nil {
-		t.Skipf("Skipping Redis tests: %v", err)
+	client, skip := setupRedisTest(t)
+	if skip {
 		return
 	}
-	defer client.Close()
+	defer cleanupRedisTest(client)
 
 	if client == nil {
 		t.Error("NewRedisClient() returned nil client")

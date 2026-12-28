@@ -1,12 +1,12 @@
 package libs
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promauto"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
@@ -31,88 +31,103 @@ type Metrics struct {
 	HealthStatus      *prometheus.GaugeVec
 }
 
-// NewMetrics creates and registers all Prometheus metrics
+// register adds the collector to the default registry. If an earlier call already
+// did, it returns that collector, so that both callers feed the same series.
+func register[C prometheus.Collector](collector C) C {
+	err := prometheus.Register(collector)
+	var registered prometheus.AlreadyRegisteredError
+	if errors.As(err, &registered) {
+		return registered.ExistingCollector.(C)
+	}
+	if err != nil {
+		panic(err)
+	}
+	return collector
+}
+
+// NewMetrics creates and registers all Prometheus metrics. It can be called more
+// than once: all instances share the same series.
 func NewMetrics() *Metrics {
 	metrics := &Metrics{
 		// Crawler metrics
-		CrawlerRequestsTotal: promauto.NewCounterVec(
+		CrawlerRequestsTotal: register(prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Name: "golwarc_crawler_requests_total",
 				Help: "Total number of crawler requests",
 			},
 			[]string{"crawler_type", "status"},
-		),
-		CrawlerDuration: promauto.NewHistogramVec(
+		)),
+		CrawlerDuration: register(prometheus.NewHistogramVec(
 			prometheus.HistogramOpts{
 				Name:    "golwarc_crawler_duration_seconds",
 				Help:    "Duration of crawler requests in seconds",
 				Buckets: []float64{0.1, 0.5, 1, 2, 5, 10, 30},
 			},
 			[]string{"crawler_type"},
-		),
-		CrawlerErrorsTotal: promauto.NewCounterVec(
+		)),
+		CrawlerErrorsTotal: register(prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Name: "golwarc_crawler_errors_total",
 				Help: "Total number of crawler errors",
 			},
 			[]string{"crawler_type", "error_type"},
-		),
+		)),
 
 		// Cache metrics
-		CacheOperationsTotal: promauto.NewCounterVec(
+		CacheOperationsTotal: register(prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Name: "golwarc_cache_operations_total",
 				Help: "Total number of cache operations",
 			},
 			[]string{"cache_type", "operation", "status"},
-		),
-		CacheDuration: promauto.NewHistogramVec(
+		)),
+		CacheDuration: register(prometheus.NewHistogramVec(
 			prometheus.HistogramOpts{
 				Name:    "golwarc_cache_duration_seconds",
 				Help:    "Duration of cache operations in seconds",
 				Buckets: prometheus.DefBuckets,
 			},
 			[]string{"cache_type", "operation"},
-		),
+		)),
 
 		// Database metrics
-		DatabaseQueriesTotal: promauto.NewCounterVec(
+		DatabaseQueriesTotal: register(prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Name: "golwarc_database_queries_total",
 				Help: "Total number of database queries",
 			},
 			[]string{"database_type", "operation"},
-		),
-		DatabaseQueryDuration: promauto.NewHistogramVec(
+		)),
+		DatabaseQueryDuration: register(prometheus.NewHistogramVec(
 			prometheus.HistogramOpts{
 				Name:    "golwarc_database_query_duration_seconds",
 				Help:    "Duration of database queries in seconds",
 				Buckets: []float64{0.001, 0.01, 0.1, 0.5, 1, 5},
 			},
 			[]string{"database_type", "operation"},
-		),
-		DatabaseErrorsTotal: promauto.NewCounterVec(
+		)),
+		DatabaseErrorsTotal: register(prometheus.NewCounterVec(
 			prometheus.CounterOpts{
 				Name: "golwarc_database_errors_total",
 				Help: "Total number of database errors",
 			},
 			[]string{"database_type", "error_type"},
-		),
+		)),
 
 		// System metrics
-		ActiveConnections: promauto.NewGauge(
+		ActiveConnections: register(prometheus.NewGauge(
 			prometheus.GaugeOpts{
 				Name: "golwarc_active_connections",
 				Help: "Number of active connections",
 			},
-		),
-		HealthStatus: promauto.NewGaugeVec(
+		)),
+		HealthStatus: register(prometheus.NewGaugeVec(
 			prometheus.GaugeOpts{
 				Name: "golwarc_health_status",
 				Help: "Health status of services (1 = healthy, 0 = unhealthy)",
 			},
 			[]string{"service"},
-		),
+		)),
 	}
 
 	return metrics

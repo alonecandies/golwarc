@@ -2,6 +2,7 @@ package database
 
 import (
 	"fmt"
+	"strings"
 	"time"
 
 	"gorm.io/driver/postgres"
@@ -34,11 +35,15 @@ func NewPostgreSQLClient(config PostgreSQLConfig) (*PostgreSQLClient, error) {
 		config.TimeZone = "UTC"
 	}
 
+	// Without quotes an empty value takes the next setting as its own
+	quote := func(value string) string {
+		return "'" + strings.NewReplacer(`\`, `\\`, "'", `\'`).Replace(value) + "'"
+	}
 	dsn := fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%d sslmode=%s TimeZone=%s",
-		config.Host,
-		config.User,
-		config.Password,
-		config.Database,
+		quote(config.Host),
+		quote(config.User),
+		quote(config.Password),
+		quote(config.Database),
 		config.Port,
 		config.SSLMode,
 		config.TimeZone,

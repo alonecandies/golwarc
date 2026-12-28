@@ -2,11 +2,16 @@ package database
 
 import (
 	"fmt"
+	"net/url"
+	"reflect"
+	"slices"
+	"strings"
 	"time"
 
 	"gorm.io/driver/clickhouse"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
+	"gorm.io/gorm/schema"
 )
 
 // ClickHouseClient wraps GORM ClickHouse database operations
@@ -25,15 +30,14 @@ type ClickHouseConfig struct {
 
 // NewClickHouseClient creates a new ClickHouse client using GORM
 func NewClickHouseClient(config ClickHouseConfig) (*ClickHouseClient, error) {
-	dsn := fmt.Sprintf("tcp://%s:%d?database=%s&username=%s&password=%s&read_timeout=10&write_timeout=20",
-		config.Host,
-		config.Port,
-		config.Database,
-		config.User,
-		config.Password,
-	)
+	params := url.Values{
+		"database": {config.Database},
+		"username": {config.User},
+		"password": {config.Password},
+	}
+	dsn := fmt.Sprintf("tcp://%s:%d?%s", config.Host, config.Port, params.Encode())
 
-	db, err := gorm.Open(clickhouse.Open(dsn), &gorm.Config{
+	db, err := gorm.Open(clickHouseDialector{clickhouse.Open(dsn).(*clickhouse.Dialector)}, &gorm.Config{
 		Logger: logger.Default.LogMode(logger.Info),
 	})
 	if err != nil {
@@ -51,6 +55,54 @@ func NewClickHouseClient(config ClickHouseConfig) (*ClickHouseClient, error) {
 	sqlDB.SetConnMaxLifetime(time.Hour)
 
 	return &ClickHouseClient{db: db}, nil
+}
+
+// clickHouseDialector makes soft delete work. GORM shows the rows whose deleted_at
+// is NULL, but the driver declares no column Nullable, and ClickHouse then stores
+// 1970-01-01 for an empty value.
+type clickHouseDialector struct {
+	*clickhouse.Dialector
+}
+
+// DataTypeOf returns the column type of a field
+func (d clickHouseDialector) DataTypeOf(field *schema.Field) string {
+	dataType := d.Dialector.DataTypeOf(field)
+	// With a zeroValue tag GORM looks for that value instead of NULL
+	_, hasZeroValue := field.TagSettings["ZEROVALUE"]
+	if field.IndirectFieldType != reflect.TypeOf(gorm.DeletedAt{}) || hasZeroValue || strings.HasPrefix(dataType, "Nullable(") {
+		return dataType
+	}
+	return "Nullable(" + dataType + ")"
+}
+
+// Migrator returns the driver's migrator, set up to use the column types above
+func (d clickHouseDialector) Migrator(db *gorm.DB) gorm.Migrator {
+	migrator := d.Dialector.Migrator(db).(clickhouse.Migrator)
+	migrator.Migrator.Dialector = d
+	return clickHouseMigrator{migrator}
+}
+
+// clickHouseMigrator makes deleted_at Nullable in tables that were created without it
+type clickHouseMigrator struct {
+	clickhouse.Migrator
+}
+
+// MigrateColumn changes a column to the type of its field. ClickHouse refuses that for
+// a column with an index, so the index goes first; AutoMigrate creates it again.
+func (m clickHouseMigrator) MigrateColumn(value interface{}, field *schema.Field, columnType gorm.ColumnType) error {
+	wanted := m.Migrator.Migrator.DataTypeOf(field)
+	if strings.HasPrefix(wanted, "Nullable(") && !strings.HasPrefix(columnType.DatabaseTypeName(), "Nullable(") {
+		for _, index := range field.Schema.ParseIndexes() {
+			uses := slices.ContainsFunc(index.Fields, func(option schema.IndexOption) bool { return option.DBName == field.DBName })
+			if !uses || !m.HasIndex(value, index.Name) {
+				continue
+			}
+			if err := m.DropIndex(value, index.Name); err != nil {
+				return err
+			}
+		}
+	}
+	return m.Migrator.MigrateColumn(value, field, columnType)
 }
 
 // GetDB returns the underlying GORM database instance
@@ -86,9 +138,22 @@ func (c *ClickHouseClient) Create(value interface{}) error {
 	return c.db.Create(value).Error
 }
 
-// CreateInBatches inserts records in batches (efficient for ClickHouse)
+// CreateInBatches inserts records in batches (efficient for ClickHouse).
+// The batches are sent one by one, so an error leaves the earlier ones in place.
 func (c *ClickHouseClient) CreateInBatches(value interface{}, batchSize int) error {
-	return c.db.CreateInBatches(value, batchSize).Error
+	rows := reflect.Indirect(reflect.ValueOf(value))
+	if rows.Kind() != reflect.Slice || batchSize <= 0 {
+		return c.db.CreateInBatches(value, batchSize).Error
+	}
+	// GORM's own CreateInBatches puts every batch into one transaction, but the
+	// ClickHouse driver sends one batch per transaction.
+	for start := 0; start < rows.Len(); start += batchSize {
+		end := min(start+batchSize, rows.Len())
+		if err := c.db.Create(rows.Slice(start, end).Interface()).Error; err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Find retrieves records based on conditions
@@ -123,7 +188,11 @@ func (c *ClickHouseClient) Delete(value interface{}, conds ...interface{}) error
 
 // Count counts records
 func (c *ClickHouseClient) Count(model interface{}, count *int64, conds ...interface{}) error {
-	return c.db.Model(model).Where(conds).Count(count).Error
+	query := c.db.Model(model)
+	if len(conds) > 0 {
+		query = query.Where(conds[0], conds[1:]...)
+	}
+	return query.Count(count).Error
 }
 
 // Update updates a single column (Note: ClickHouse has limited UPDATE support)

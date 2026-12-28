@@ -1,8 +1,11 @@
 package crawlers_test
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -91,6 +94,167 @@ func TestSoupClient_Post_Integration(t *testing.T) {
 	_, err := client.Post("https://httpbin.org/post", data)
 	if err != nil {
 		t.Skip("Network not available:", err)
+	}
+}
+
+// headerEcho serves a page that shows the value a request has for one header
+func headerEcho(t *testing.T, header string) string {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, "<p>%s</p>", r.Header.Get(header))
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func TestSoupClient_HeadersAreSentOnce(t *testing.T) {
+	url := headerEcho(t, "Authorization")
+	client := crawlers.NewDefaultSoupClient()
+
+	doc, err := client.GetWithHeaders(url, map[string]string{"Authorization": "Bearer secret"})
+	if err != nil {
+		t.Fatalf("GetWithHeaders() error = %v", err)
+	}
+	if got := doc.Find("p").Text(); got != "Bearer secret" {
+		t.Errorf("GetWithHeaders() sent Authorization %q, want %q", got, "Bearer secret")
+	}
+
+	for name, next := range map[string]*crawlers.SoupClient{
+		"same client":    client,
+		"another client": crawlers.NewDefaultSoupClient(),
+	} {
+		doc, err := next.Get(url)
+		if err != nil {
+			t.Fatalf("Get() error = %v", err)
+		}
+		if got := doc.Find("p").Text(); got != "" {
+			t.Errorf("%s: a later Get() sent Authorization %q", name, got)
+		}
+	}
+}
+
+func TestSoupClient_UserAgentPerClient(t *testing.T) {
+	url := headerEcho(t, "User-Agent")
+	first := crawlers.NewSoupClient(crawlers.SoupConfig{UserAgent: "First/1.0"})
+	second := crawlers.NewSoupClient(crawlers.SoupConfig{UserAgent: "Second/1.0"})
+
+	for want, client := range map[string]*crawlers.SoupClient{"First/1.0": first, "Second/1.0": second} {
+		doc, err := client.Get(url)
+		if err != nil {
+			t.Fatalf("Get() error = %v", err)
+		}
+		if got := doc.Find("p").Text(); got != want {
+			t.Errorf("Get() sent User-Agent %q, want %q", got, want)
+		}
+	}
+}
+
+func TestSoupClient_GetWithHeaders_Concurrent(t *testing.T) {
+	url := headerEcho(t, "X-Request")
+	client := crawlers.NewDefaultSoupClient()
+
+	var wg sync.WaitGroup
+	for i := 0; i < 20; i++ {
+		wg.Add(1)
+		go func(want string) {
+			defer wg.Done()
+			doc, err := client.GetWithHeaders(url, map[string]string{"X-Request": want})
+			if err != nil {
+				t.Errorf("GetWithHeaders() error = %v", err)
+				return
+			}
+			if got := doc.Find("p").Text(); got != want {
+				t.Errorf("request %s was sent with X-Request %q", want, got)
+			}
+		}(strconv.Itoa(i))
+	}
+	wg.Wait()
+}
+
+// charsetPages hold text in several encodings, with and without a word about it.
+var charsetPages = map[string]struct{ contentType, body, text string }{
+	"named in the header":       {"text/html; charset=iso-8859-1", "<p>caf\xe9</p>", "café"},
+	"named in the page":         {"text/html", "<meta charset=windows-1251><p>\xcf\xf0\xe8\xe2\xe5\xf2</p>", "Привет"},
+	"named in the page, 7 bits": {"text/html", "<meta charset=iso-2022-jp><p>\x1b$BF|K\\\x1b(B</p>", "日本"},
+	"UTF-8":                     {"text/html; charset=utf-8", "<p>café</p>", "café"},
+	"UTF-8, not named and late": {"text/html", "<!--" + strings.Repeat("x", 1024) + "--><p>café</p>", "café"},
+	"UTF-8, one character cut":  {"text/html", "<!--" + strings.Repeat("x", 1024) + "--><p>café 5 \xe2\x82</p>", "café 5 \uFFFD"},
+	"not named, not UTF-8":      {"text/html", "<!--" + strings.Repeat("x", 1024) + "--><p>caf\xe9</p>", "café"},
+}
+
+// serveCharsetPage serves one of the charsetPages and returns its URL.
+func serveCharsetPage(t *testing.T, name string) string {
+	t.Helper()
+	page := charsetPages[name]
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", page.contentType)
+		_, _ = io.WriteString(w, page.body)
+	}))
+	t.Cleanup(server.Close)
+	return server.URL
+}
+
+func TestSoupClient_Get_DecodesCharset(t *testing.T) {
+	for name, page := range charsetPages {
+		t.Run(name, func(t *testing.T) {
+			doc, err := crawlers.NewDefaultSoupClient().Get(serveCharsetPage(t, name))
+			if err != nil {
+				t.Fatalf("Get() error = %v", err)
+			}
+			if got := doc.Find("p").Text(); got != page.text {
+				t.Errorf("Get() text = %q, want %q", got, page.text)
+			}
+		})
+	}
+}
+
+func TestSoupClient_Post(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/empty" {
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "text/html; charset=iso-8859-1")
+		fmt.Fprintf(w, "<i>%s %s</i><b>%s</b><p>%s</p><u>%s</u><a>caf\xe9</a>",
+			r.Method, r.Header.Get("Content-Type"), r.URL.RawQuery, body, r.UserAgent())
+	}))
+	defer server.Close()
+	client := crawlers.NewSoupClient(crawlers.SoupConfig{UserAgent: "PostBot/1.0"})
+
+	doc, err := client.Post(server.URL+"/login?next=home", map[string]string{"user": "ann", "password": "a&b=c"})
+	if err != nil {
+		t.Fatalf("Post() error = %v", err)
+	}
+	for tag, want := range map[string]string{
+		"i": "POST application/x-www-form-urlencoded",
+		"b": "next=home", // the form data would end up in the server's access log
+		"p": "password=a%26b%3Dc&user=ann",
+		"u": "PostBot/1.0",
+		"a": "café",
+	} {
+		if got := doc.Find(tag).Text(); got != want {
+			t.Errorf("Post() response <%s> = %q, want %q", tag, got, want)
+		}
+	}
+
+	if _, err := client.Post(server.URL+"/empty", nil); err != nil {
+		t.Errorf("Post() with an empty response error = %v", err)
+	}
+}
+
+func TestSoupClient_Get_Timeout(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case <-r.Context().Done():
+		case <-time.After(2 * time.Second):
+			w.Write([]byte("<p>late</p>"))
+		}
+	}))
+	defer server.Close()
+
+	client := crawlers.NewSoupClient(crawlers.SoupConfig{Timeout: 50 * time.Millisecond})
+	if _, err := client.Get(server.URL); err == nil {
+		t.Error("Get() error = nil, want the configured timeout")
 	}
 }
 
@@ -259,6 +423,25 @@ func TestSpider_Run_AlreadyRunning(t *testing.T) {
 	err := spider.Run()
 	if err == nil {
 		t.Error("Run() should return error when spider is already running")
+	}
+}
+
+// A callback adds links while Run looks at the queue (checked by go test -race)
+func TestSpider_AddStartURL_FromCallback(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Write([]byte(`<html><body>Test</body></html>`))
+	}))
+	defer server.Close()
+
+	spider := crawlers.NewSpider(crawlers.SpiderConfig{})
+	spider.OnDocument(func(_ *goquery.Document, _ string) error {
+		spider.AddStartURL(server.URL + "/next")
+		return nil
+	})
+	spider.AddStartURL(server.URL)
+
+	if err := spider.Run(); err != nil {
+		t.Errorf("Run() error = %v", err)
 	}
 }
 

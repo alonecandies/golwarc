@@ -440,7 +440,7 @@ For Selenium, Playwright, and Puppeteer clients to work, you need:
 #### Playwright
 
 ```bash
-go run github.com/playwright-community/playwright-go/cmd/playwright install
+go run github.com/mxschmitt/playwright-go/cmd/playwright install
 ```
 
 #### Puppeteer (chromedp)
@@ -631,7 +631,7 @@ MIT License - see LICENSE file for details
 
 - [Colly](https://github.com/gocolly/colly) - Fast web scraping framework
 - [goquery](https://github.com/PuerkitoBio/goquery) - jQuery-like HTML parsing
-- [Playwright](https://github.com/playwright-community/playwright-go) - Browser automation
+- [Playwright](https://github.com/mxschmitt/playwright-go) - Browser automation
 - [chromedp](https://github.com/chromedp/chromedp) - Chrome DevTools Protocol
 - [Ferret](https://github.com/MontFerret/ferret) - Declarative web scraping
 - [GORM](https://gorm.io/) - ORM library for Go

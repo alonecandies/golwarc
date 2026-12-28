@@ -139,10 +139,10 @@ cache:
 
 ```bash
 # Install Playwright browsers
-go run github.com/playwright-community/playwright-go/cmd/playwright install
+go run github.com/mxschmitt/playwright-go/cmd/playwright install
 
 # Or install specific browser
-go run github.com/playwright-community/playwright-go/cmd/playwright install chromium
+go run github.com/mxschmitt/playwright-go/cmd/playwright install chromium
 ```
 
 ### Issue: Selenium WebDriver error
@@ -307,11 +307,11 @@ export PLAYWRIGHT_NODEJS_PATH="$(which node)"
 
 # The Playwright driver (the version playwright-go expects), then headless Chromium
 mkdir -p "$PLAYWRIGHT_DRIVER_PATH"
-curl -sSfL https://registry.npmjs.org/playwright-core/-/playwright-core-1.52.0.tgz | tar -xz -C "$PLAYWRIGHT_DRIVER_PATH"
+curl -sSfL https://registry.npmjs.org/playwright-core/-/playwright-core-1.64.1.tgz | tar -xz -C "$PLAYWRIGHT_DRIVER_PATH"
 node "$PLAYWRIGHT_DRIVER_PATH/package/cli.js" install --only-shell chromium
 
 # The chromedp (Puppeteer) tests only run the binary named here
-export GOLWARC_CHROME_PATH="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f -name headless_shell)"
+export GOLWARC_CHROME_PATH="$(find "$PLAYWRIGHT_BROWSERS_PATH" -type f \( -name chrome-headless-shell -o -name headless_shell \))"
 
 go test ./tests/crawlers/
 ```

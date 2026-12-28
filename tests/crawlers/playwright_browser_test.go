@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/alonecandies/golwarc/crawlers"
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 )
 
 // requireDriver skips unless the driver is named, because starting Playwright
@@ -267,10 +267,28 @@ func TestPlaywrightBrowser_FailuresAndTimeout(t *testing.T) {
 		t.Fatalf("NewPage() error = %v", err)
 	}
 	timesOut("WaitFor() on a new page", func() error { return page.Locator("#never").WaitFor() })
+	timesOut("Goto() on a new page", func() error { _, err := page.Goto(site.URL + "/slow"); return err })
 
 	// Last, because Chrome's own error page interrupts a navigation started right after.
 	if err := client.Navigate(deadURL()); err == nil || !strings.Contains(err.Error(), "ERR_CONNECTION_REFUSED") {
 		t.Errorf("Navigate() to a dead server error = %v", err)
+	}
+}
+
+// Playwright takes a limit of 0 as no limit, so a short timeout must not round down to it.
+func TestPlaywrightBrowser_TimeoutBelowOneMillisecond(t *testing.T) {
+	site := newSite(t)
+	client := newPlaywright(t, crawlers.PlaywrightConfig{Timeout: 30}) // 30ns: the unit was forgotten
+
+	done := make(chan error, 1)
+	go func() { done <- client.Navigate(site.URL + "/slow") }()
+	select {
+	case err := <-done:
+		if !errors.Is(err, playwright.ErrTimeout) {
+			t.Errorf("Navigate() error = %v, want a timeout", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("Navigate() still waits after 5s, want a timeout")
 	}
 }
 

@@ -6,7 +6,7 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/playwright-community/playwright-go"
+	"github.com/mxschmitt/playwright-go"
 )
 
 // PlaywrightClient wraps Playwright browser automation
@@ -71,7 +71,7 @@ func NewPlaywrightClient(config PlaywrightConfig) (*PlaywrightClient, error) {
 		return nil, fmt.Errorf("failed to create page: %w", err)
 	}
 
-	page.SetDefaultTimeout(float64(config.Timeout.Milliseconds()))
+	setPageTimeout(page, config.Timeout)
 
 	return &PlaywrightClient{
 		pw:        pw,
@@ -83,13 +83,20 @@ func NewPlaywrightClient(config PlaywrightConfig) (*PlaywrightClient, error) {
 	}, nil
 }
 
+// setPageTimeout applies the timeout to actions and to navigation, which Playwright counts separately
+func setPageTimeout(page playwright.Page, timeout time.Duration) {
+	ms := float64(max(timeout.Milliseconds(), 1)) // Playwright takes 0 as no limit
+	page.SetDefaultTimeout(ms)
+	page.SetDefaultNavigationTimeout(ms)
+}
+
 // NewPage creates a new page
 func (p *PlaywrightClient) NewPage() (playwright.Page, error) {
 	page, err := p.browser.NewPage()
 	if err != nil {
 		return nil, err
 	}
-	page.SetDefaultTimeout(float64(p.timeout.Milliseconds()))
+	setPageTimeout(page, p.timeout)
 	return page, nil
 }
 

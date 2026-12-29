@@ -137,9 +137,18 @@ func (p *PuppeteerClient) Evaluate(script string, res interface{}) error {
 	return chromedp.Run(p.ctx, chromedp.Evaluate(script, res))
 }
 
-// EvaluateWithArgs executes JavaScript with arguments
+// EvaluateWithArgs executes JavaScript with arguments. A script that gets any has to be
+// a function, such as `(a, b) => a + b`, and is called with them.
 func (p *PuppeteerClient) EvaluateWithArgs(script string, res interface{}, args ...interface{}) error {
-	return chromedp.Run(p.ctx, chromedp.Evaluate(script, res))
+	if len(args) > 0 {
+		// Written into the script, because chromedp leaves empty values out of its arguments
+		values, err := json.Marshal(args)
+		if err != nil {
+			return err
+		}
+		script = fmt.Sprintf("(%s\n)(...%s)", script, values)
+	}
+	return p.Evaluate(script, res)
 }
 
 // Screenshot takes a screenshot and saves it to a file

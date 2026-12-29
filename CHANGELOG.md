@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SoupClient.Post` sends its data in the request body, not in the URL, and returns the response
 - Go 1.26 or later is required
 - The Playwright library moved to `github.com/mxschmitt/playwright-go`. Code that uses its types, such as the `playwright.Page` from `GetPage`, has to import it from there
+- `PuppeteerClient.EvaluateWithArgs` no longer ignores its arguments. A script that gets any has to be a function, such as `(a, b) => a + b`
 
 ### Added
 

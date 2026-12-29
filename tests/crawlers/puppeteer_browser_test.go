@@ -189,6 +189,32 @@ func TestPuppeteerBrowser_Interact(t *testing.T) {
 	want(t, "title after reload", "Second", client.GetTitle)
 }
 
+func TestPuppeteerBrowser_EvaluateWithArgs(t *testing.T) {
+	client := newPuppeteer(t, time.Minute)
+
+	// chromedp leaves empty values out of the arguments of its own calls.
+	args := []interface{}{
+		"", nil, []interface{}{}, map[string]interface{}{}, false, 1.5, "it's \"quoted\"\n",
+		map[string]interface{}{"list": []interface{}{"a", nil}},
+	}
+	script := `(...args) => args.map(arg => arg === undefined ? 'missing' : arg) // all of them`
+	var got []interface{}
+	if err := client.EvaluateWithArgs(script, &got, args...); err != nil || !reflect.DeepEqual(got, args) {
+		t.Errorf("EvaluateWithArgs() = %#v, %v, want %#v", got, err, args)
+	}
+
+	var sum int
+	if err := client.EvaluateWithArgs(`function add(a, b) { return a + b }`, &sum, 40, 2); err != nil || sum != 42 {
+		t.Errorf("EvaluateWithArgs() of a named function = %d, %v", sum, err)
+	}
+	if err := client.EvaluateWithArgs(`6 * 7`, &sum, 1); err == nil {
+		t.Error("EvaluateWithArgs() of a script that cannot take the argument should fail")
+	}
+	if err := client.EvaluateWithArgs(`a => a`, nil, func() {}); err == nil {
+		t.Error("EvaluateWithArgs() with an argument that JSON cannot hold should fail")
+	}
+}
+
 func TestPuppeteerBrowser_TrackedFields(t *testing.T) {
 	site := newSite(t)
 	client := newPuppeteer(t, time.Minute)
